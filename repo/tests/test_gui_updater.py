@@ -17,7 +17,7 @@ except (ImportError, ModuleNotFoundError):
     tk = None
     TKINTER_AVAILABLE = False
 
-from repo.config import BotConfig
+from repo.config import APP_VERSION, BotConfig
 from repo.app_ui import FacebookBotGUI, UpdateDialog
 from repo.services.updater import UpdateInfo
 
@@ -98,7 +98,7 @@ class TestGUIUpdaterWidgets(unittest.TestCase):
         self.assertTrue(hasattr(self.app, "footer_frame"))
         self.assertTrue(hasattr(self.app, "version_lbl"))
         self.assertTrue(hasattr(self.app, "btn_check_update"))
-        self.assertIn("v2.0.0", self.app.version_lbl.cget("text"))
+        self.assertIn(f"v{APP_VERSION}", self.app.version_lbl.cget("text"))
         self.assertEqual(self.app.btn_check_update.cget("text"), "🔄 Kiểm tra cập nhật")
 
     def test_update_dialog_rendering(self):

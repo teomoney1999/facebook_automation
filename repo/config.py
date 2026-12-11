@@ -104,7 +104,7 @@ class ConfigurationError(ValueError):
     pass
 
 
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.0.1"
 DEFAULT_UPDATE_CHECK_URL = (
     "https://raw.githubusercontent.com/teomoney1999/facebook_automation/main/version.json"
 )

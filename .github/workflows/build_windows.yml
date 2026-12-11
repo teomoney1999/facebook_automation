@@ -14,9 +14,9 @@ on:
         default: 'true'
         type: boolean
       tag_name:
-        description: 'Release Tag (ví dụ: v2.0.0)'
+        description: 'Release Tag (ví dụ: v2.0.1)'
         required: false
-        default: 'v2.0.0'
+        default: 'v2.0.1'
         type: string
 
 permissions:
@@ -51,6 +51,29 @@ jobs:
 
       - name: Build PyInstaller Application Bundle
         run: pyinstaller --clean facebook_bot.spec
+
+      - name: Verify Bundled Modules & Selenium Manager
+        shell: pwsh
+        run: |
+          $check = @'
+          from pathlib import Path
+          from PyInstaller.archive.readers import ZlibArchiveReader
+
+          toc = set(ZlibArchiveReader("build/facebook_bot/PYZ-00.pyz").toc)
+          required = [
+              "selenium.webdriver.chrome.webdriver",
+              "selenium.webdriver.chrome.service",
+              "selenium.webdriver.chrome.options",
+              "selenium.webdriver.common.selenium_manager",
+              "services.job_dispatcher",
+          ]
+          missing = [m for m in required if m not in toc]
+          assert not missing, f"Missing modules in PYZ: {missing}"
+          managers = list(Path("dist/FacebookBot").rglob("selenium-manager.exe"))
+          assert managers, "Missing selenium-manager.exe in dist/FacebookBot"
+          print(f"Bundle check OK: {len(toc)} PYZ modules, manager={managers[0]}")
+          '@
+          $check | python -
 
       - name: Compile Inno Setup Installer
         shell: pwsh

@@ -7,6 +7,7 @@ Produces a production-ready, standalone application bundle for macOS (.app) and 
 import sys
 import os
 from pathlib import Path
+from PyInstaller.utils.hooks import collect_submodules
 
 block_cipher = None
 
@@ -22,13 +23,7 @@ added_datas = [
 
 # Hidden imports required by dynamic reflection or subpackages
 hidden_imports = [
-    "selenium",
-    "selenium.webdriver",
-    "selenium.webdriver.chrome.service",
-    "selenium.webdriver.chrome.options",
-    "selenium.webdriver.common.by",
-    "selenium.webdriver.support.ui",
-    "selenium.webdriver.support.expected_conditions",
+    *collect_submodules("selenium"),
     "webdriver_manager",
     "webdriver_manager.chrome",
     "dotenv",
@@ -61,6 +56,7 @@ hidden_imports = [
     "services.group_verifier",
     "services.group_joiner",
     "services.posting_plan",
+    "services.job_dispatcher",
     "helpers",
     "helpers.logger",
     "helpers.common_helpers",
@@ -137,6 +133,6 @@ if sys.platform == "darwin":
             "NSHighResolutionCapable": "True",
             "LSBackgroundOnly": "False",
             "CFBundleDisplayName": "Facebook Automation Bot",
-            "CFBundleShortVersionString": "2.0.0",
+            "CFBundleShortVersionString": "2.0.1",
         },
     )

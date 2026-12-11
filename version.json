@@ -1,16 +1,15 @@
 {
-  "version": "2.0.0",
-  "release_date": "2026-11-26",
+  "version": "2.0.1",
+  "release_date": "2026-12-11",
   "changelog": [
-    "Phiên bản chính thức v2.0.0 với giao diện Desktop GUI",
-    "Hỗ trợ phân phối độc lập qua file cài đặt Windows (.exe)",
-    "Tích hợp tự động cập nhật ngầm và bảo vệ dữ liệu cá nhân Zero Data Loss",
-    "Tự động đồng bộ DOM Selectors qua Cloud khi Facebook thay đổi"
+    "Sửa lỗi thiếu module selenium.webdriver.chrome.webdriver khi chạy bản cài đặt Windows (.exe)",
+    "Thu thập đầy đủ submodule Selenium và services.job_dispatcher trong cấu hình đóng gói PyInstaller",
+    "Bổ sung bước kiểm tra tự động bundle và selenium-manager.exe trong CI build Windows"
   ],
   "platforms": {
     "windows": {
-      "url": "https://github.com/teomoney1999/facebook_automation/releases/download/v2.0.0/FacebookBotSetup.exe",
-      "sha256": "1df1838ddb514467a9fc9eb677a627aa6ba6778762561c84ce0c140c58056c3d"
+      "url": "https://github.com/teomoney1999/facebook_automation/releases/download/v2.0.1/FacebookBotSetup.exe",
+      "sha256": ""
     }
   }
 }

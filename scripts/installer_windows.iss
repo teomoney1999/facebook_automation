@@ -7,7 +7,7 @@
 ; ==============================================================================
 
 #define MyAppName "Facebook Automation Bot"
-#define MyAppVersion "2.0.0"
+#define MyAppVersion "2.0.1"
 #define MyAppPublisher "Facebook Automation Bot Team"
 #define MyAppExeName "FacebookBot.exe"
 
