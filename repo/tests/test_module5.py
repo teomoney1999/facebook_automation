@@ -251,6 +251,40 @@ class TestBotOrchestrator(unittest.TestCase):
             self.assertIn("Network disconnection", res.message)
             self.assertTrue(bot.circuit_breaker.is_tripped())
 
+    def test_post_to_group_fail_fast_content_unavailable(self):
+        """Verifies fail-fast skip when page shows content not available."""
+        bot = FacebookBot(config=self.config, custom_logger=self.mock_logger)
+        mock_driver = MagicMock()
+        mock_driver.current_url = "https://facebook.com/groups/dead_group"
+        mock_body = MagicMock()
+        mock_body.text = "This content isn't available at the moment"
+        mock_driver.find_element.return_value = mock_body
+        mock_verifier = MagicMock()
+
+        with patch("facebookbot.capture_screenshot", return_value="/tmp/unavail.png"):
+            with patch.object(bot, "_update_group_membership") as mock_update:
+                res = bot.post_to_group(mock_driver, mock_verifier, "https://facebook.com/groups/dead_group", "Test")
+                self.assertEqual(res.status, PostStatus.SKIPPED)
+                self.assertIn("Content Unavailable", res.message)
+                mock_update.assert_called_once_with("https://facebook.com/groups/dead_group", "UNAVAILABLE")
+
+    def test_post_to_group_fail_fast_profile_suspended(self):
+        """Verifies fail-fast skip when profile is suspended in the group."""
+        bot = FacebookBot(config=self.config, custom_logger=self.mock_logger)
+        mock_driver = MagicMock()
+        mock_driver.current_url = "https://facebook.com/groups/banned_group"
+        mock_body = MagicMock()
+        mock_body.text = "Your profile been suspended in this group"
+        mock_driver.find_element.return_value = mock_body
+        mock_verifier = MagicMock()
+
+        with patch("facebookbot.capture_screenshot", return_value="/tmp/susp.png"):
+            with patch.object(bot, "_update_group_membership") as mock_update:
+                res = bot.post_to_group(mock_driver, mock_verifier, "https://facebook.com/groups/banned_group", "Test")
+                self.assertEqual(res.status, PostStatus.SKIPPED)
+                self.assertIn("Profile Suspended", res.message)
+                mock_update.assert_called_once_with("https://facebook.com/groups/banned_group", "SUSPENDED")
+
     @patch("facebookbot.get_driver")
     @patch.object(FacebookBot, "check_login_status", return_value=True)
     @patch.object(FacebookBot, "post_to_group")

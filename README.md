@@ -15,7 +15,7 @@ Công cụ tự động hóa đăng bài và quản lý tham gia hội nhóm Fac
 - **Hậu kiểm DOM thực tế (`PostVerifier`)**: Phân loại rõ ràng trạng thái sau khi đăng (`SUCCESS`, `PENDING_APPROVAL`, `ACTION_BLOCKED`, `MARKETPLACE_FORM`, `FAILED`).
 - **DOM Canary (`--check-dom`)**: Quét và báo cáo sức khỏe selector trong `repo/json/selectors.json` để phát hiện sớm thay đổi giao diện từ Facebook.
 - **Quản lý gia nhập nhóm (`--check-membership`, `--join-groups`)**: Kiểm tra trạng thái thành viên và tự động gửi yêu cầu tham gia nhóm kèm câu trả lời mẫu.
-- **Giao diện Desktop GUI & CLI**: Hỗ trợ chạy qua giao diện Tkinter (`app_ui.py`), dòng lệnh (`main.py`), và tùy chọn điều khiển từ xa qua Telegram Bot.
+- **Giao diện Desktop GUI & CLI**: Hỗ trợ chạy qua giao diện Tkinter (`app_ui.py`) và dòng lệnh (`main.py`).
 
 ---
 
@@ -43,7 +43,7 @@ facebook_automation/
     ├── app_ui.py                 # Giao diện Desktop GUI (Tkinter)
     ├── main.py                   # CLI Entrypoint & ProcessLock
     ├── browser/                  # Tầng trình duyệt (Driver, DOM Actions, DOM Inspector)
-    ├── services/                 # Tầng nghiệp vụ (State, Verifier, Circuit Breaker, Joiner, Telegram)
+    ├── services/                 # Tầng nghiệp vụ (State, Verifier, Circuit Breaker, Joiner, Account Manager)
     ├── helpers/                  # Logging chuẩn production & tiện ích
     ├── json/
     │   └── selectors.json        # Bộ selector DOM & fallback cho Facebook
@@ -99,10 +99,6 @@ COOLDOWN_HOURS=24
 JOIN_DELAY_MIN=15.0
 JOIN_DELAY_MAX=35.0
 JOIN_LIMIT=10
-
-# Optional Telegram Remote Control (để trống nếu không dùng)
-TELEGRAM_BOT_TOKEN=
-TELEGRAM_ADMIN_ID=
 ```
 
 ### 3. Dữ liệu nhóm và bài viết (`repo/json/`)

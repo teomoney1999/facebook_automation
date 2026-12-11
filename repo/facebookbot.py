@@ -32,7 +32,7 @@ from helpers.common_helpers import (
     print_summary_table,
     save_group_targets,
 )
-from helpers.logger import capture_screenshot, setup_logger
+from helpers.logger import capture_screenshot, get_account_logger, setup_logger
 from browser.dom_actions import (
     DOMActionError,
     attach_media_files,
@@ -69,10 +69,13 @@ class FacebookBot:
         images: Optional[List[str]] = None,
     ):
         self.config = config or BotConfig.from_env()
-        self.logger = custom_logger or setup_logger("FacebookBot", str(self.config.logs_dir / "bot.log"))
+        account_id = getattr(self.config, "account_id", "default")
+        self.logger = custom_logger or get_account_logger(account_id, self.config.logs_dir / "bot.log")
 
         self.history_file = str(self.config.json_dir / "history.json")
-        self.selectors_file = str(self.config.json_dir / "selectors.json")
+        local_selectors = self.config.json_dir / "selectors.json"
+        shared_selectors = getattr(self.config, "selectors_file", local_selectors)
+        self.selectors_file = str(local_selectors if local_selectors.is_file() else shared_selectors)
         self.group_links_file = str(self.config.json_dir / "links.json")
         self.post_content_file = str(self.config.json_dir / "posts.json")
 
@@ -355,8 +358,11 @@ class FacebookBot:
 
     # ---------------- Group Posting Helpers ----------------
 
-    def _check_navigation_health(self, driver: WebDriver) -> Optional[PostVerificationResult]:
-        """Verifies driver is on a valid page; trips circuit breaker on session loss or network drop."""
+    def _check_navigation_health(
+        self, driver: WebDriver, group_url: str = ""
+    ) -> Optional[PostVerificationResult]:
+        """Verifies driver is on a valid page; trips circuit breaker on session loss or network drop.
+        Performs fail-fast checks for unavailable content, suspended accounts, or paused groups."""
         current_url = driver.current_url.lower()
         if any(x in current_url for x in ["/login", "/checkpoint", "/recover", "login.php"]):
             self.logger.critical("🚨 Session Facebook bị mất hoặc dính Checkpoint tại URL: %s", current_url)
@@ -380,7 +386,77 @@ class FacebookBot:
                 message="Network disconnection detected",
                 screenshot_path=shot_path,
             )
+
+        # Fail-fast group level checks (Content unavailable, Suspended in group, Group paused)
+        try:
+            body_text = driver.find_element(By.TAG_NAME, "body").text.lower()
+        except Exception:
+            body_text = ""
+
+        if (
+            "this content isn't available at the moment" in body_text
+            or "nội dung này hiện không khả dụng" in body_text
+            or "trang này không khả dụng" in body_text
+            or "this page isn't available" in body_text
+        ):
+            self.logger.warning("⚠️ Nhóm không tồn tại hoặc nội dung không khả dụng: %s", group_url)
+            shot_path = capture_screenshot(driver, f"unavailable_{group_url.split('/')[-1]}", str(self.config.screenshots_dir))
+            self._update_group_membership(group_url, "UNAVAILABLE")
+            return PostVerificationResult(
+                status=PostStatus.SKIPPED,
+                message="Nhóm không tồn tại hoặc nội dung không khả dụng (Content Unavailable)",
+                screenshot_path=shot_path,
+            )
+
+        if (
+            "your profile been suspended in this group" in body_text
+            or "trang cá nhân của bạn đã bị đình chỉ trong nhóm" in body_text
+            or "you can't post or comment in this group" in body_text
+            or "bị hạn chế đăng bài trong nhóm" in body_text
+        ):
+            self.logger.warning("⚠️ Tài khoản bị quản trị viên đình chỉ/cấm đăng bài trong nhóm: %s", group_url)
+            shot_path = capture_screenshot(driver, f"suspended_{group_url.split('/')[-1]}", str(self.config.screenshots_dir))
+            self._update_group_membership(group_url, "SUSPENDED")
+            return PostVerificationResult(
+                status=PostStatus.SKIPPED,
+                message="Tài khoản bị quản trị viên đình chỉ/cấm đăng bài trong nhóm này (Profile Suspended)",
+                screenshot_path=shot_path,
+            )
+
+        if (
+            "this group is paused" in body_text
+            or "nhóm này đang tạm dừng" in body_text
+        ):
+            self.logger.warning("⚠️ Nhóm đang bị quản trị viên tạm dừng hoạt động: %s", group_url)
+            shot_path = capture_screenshot(driver, f"paused_{group_url.split('/')[-1]}", str(self.config.screenshots_dir))
+            self._update_group_membership(group_url, "PAUSED")
+            return PostVerificationResult(
+                status=PostStatus.SKIPPED,
+                message="Nhóm đang bị quản trị viên tạm dừng hoạt động (Group Paused)",
+                screenshot_path=shot_path,
+            )
+
         return None
+
+    def _update_group_membership(self, group_url: str, membership_val: str) -> None:
+        """Updates group membership state (SUSPENDED, UNAVAILABLE, PAUSED) in links.json."""
+        if not group_url:
+            return
+        try:
+            from services.group_verifier import load_group_targets, save_group_targets
+            targets = load_group_targets(self.group_links_file)
+            updated = False
+            for t in targets:
+                if t.get("url", "").rstrip("/") == group_url.rstrip("/"):
+                    t["membership"] = membership_val
+                    from datetime import datetime, timezone
+                    t["updated_at"] = datetime.now(timezone.utc).isoformat()
+                    updated = True
+                    break
+            if updated:
+                save_group_targets(self.group_links_file, targets)
+        except Exception as e:
+            self.logger.debug("Không thể cập nhật membership cho %s: %s", group_url, e)
 
     def _sync_group_metadata(self, driver: WebDriver, group_url: str) -> None:
         """Passively extracts group title, member count, and privacy to update links.json."""
@@ -588,8 +664,8 @@ class FacebookBot:
                 message="Dừng khẩn cấp bởi người dùng (Stop Requested)",
             )
 
-        # 1. Health pre-checks (session / network)
-        health_err = self._check_navigation_health(driver)
+        # 1. Health pre-checks (session / network / group availability)
+        health_err = self._check_navigation_health(driver, group_url)
         if health_err:
             return health_err
 
@@ -673,7 +749,18 @@ class FacebookBot:
         else:
             groups_data = load_from_file(self.group_links_file)
             if "groups" in groups_data and isinstance(groups_data["groups"], list):
-                all_groups = [g["url"] if isinstance(g, dict) and "url" in g else g for g in groups_data["groups"]]
+                valid_groups = []
+                for g in groups_data["groups"]:
+                    if isinstance(g, dict):
+                        m = g.get("membership")
+                        if m in ("SUSPENDED", "UNAVAILABLE", "PAUSED"):
+                            self.logger.info("⚡ [FAIL-FAST] Bỏ qua nhóm '%s' (Trạng thái: %s)", g.get("name") or g.get("url"), m)
+                            continue
+                        if "url" in g:
+                            valid_groups.append(g["url"])
+                    else:
+                        valid_groups.append(g)
+                all_groups = valid_groups
             else:
                 all_groups = groups_data.get("target_links", [])
 
@@ -691,27 +778,43 @@ class FacebookBot:
             if "images" in posts_data and isinstance(posts_data["images"], list) and posts_data["images"]:
                 effective_images = list(posts_data["images"])
             else:
-                images_dir = self.config.base_dir / "images"
-                if images_dir.is_dir():
-                    valid_exts = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".bmp"}
-                    auto_images = sorted([
-                        str(f) for f in images_dir.iterdir()
-                        if f.is_file() and f.suffix.lower() in valid_exts and not f.name.startswith(".")
-                    ])
-                    if auto_images:
-                        effective_images = auto_images
-                        self.logger.info(
-                            "Tự động tìm thấy %d ảnh trong thư mục repo/images/: %s",
-                            len(effective_images),
-                            [os.path.basename(p) for p in effective_images],
-                        )
+                account_id = getattr(self.config, "account_id", "default")
+                candidate_dirs: List[Path] = []
+                acc_images_dir = getattr(self.config, "images_dir", None)
+                if acc_images_dir is not None:
+                    candidate_dirs.append(Path(acc_images_dir))
+                if account_id == "default":
+                    candidate_dirs.append(self.config.base_dir / "images")
+
+                valid_exts = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".bmp"}
+                for images_dir in candidate_dirs:
+                    if images_dir.is_dir():
+                        auto_images = sorted([
+                            str(f) for f in images_dir.iterdir()
+                            if f.is_file() and f.suffix.lower() in valid_exts and not f.name.startswith(".")
+                        ])
+                        if auto_images:
+                            effective_images = auto_images
+                            self.logger.info(
+                                "Tự động tìm thấy %d ảnh trong thư mục %s: %s",
+                                len(effective_images),
+                                images_dir.name,
+                                [os.path.basename(p) for p in effective_images],
+                            )
+                            break
 
         validated_images: List[str] = []
+        acc_dir = getattr(self.config, "account_dir", None)
+        data_dir = getattr(self.config, "data_dir", None)
         for img_path in effective_images:
             if os.path.isabs(img_path):
                 abs_img = img_path
             elif os.path.isfile(img_path):
                 abs_img = str(Path(img_path).resolve())
+            elif acc_dir is not None and (Path(acc_dir) / img_path).is_file():
+                abs_img = str((Path(acc_dir) / img_path).resolve())
+            elif data_dir is not None and (Path(data_dir) / img_path).is_file():
+                abs_img = str((Path(data_dir) / img_path).resolve())
             elif (self.config.base_dir / img_path).is_file():
                 abs_img = str((self.config.base_dir / img_path).resolve())
             else:
@@ -816,6 +919,43 @@ class FacebookBot:
             return True
         return False
 
+    def _wait_if_paused(
+        self,
+        pause_event: Optional[Any],
+        stop_event: Optional[Any],
+        context: str = "",
+    ) -> bool:
+        """Blocks cooperatively while pause_event is set. Returns True if stop_event aborted."""
+        if pause_event is not None and pause_event.is_set():
+            ctx_msg = f" tại {context}" if context else ""
+            self.logger.info("⏸️ Tạm dừng (Paused)%s. Đang chờ lệnh tiếp tục...", ctx_msg)
+            while pause_event.is_set():
+                if stop_event and stop_event.is_set():
+                    return True
+                time.sleep(0.25)
+            self.logger.info("▶️ Tiếp tục chạy (Resumed)%s.", ctx_msg)
+        return bool(stop_event and stop_event.is_set())
+
+    def _sleep_interruptible(
+        self,
+        duration: float,
+        stop_event: Optional[Any],
+        pause_event: Optional[Any] = None,
+    ) -> bool:
+        """Sleeps duration seconds while honoring stop_event and pause_event. Returns True if stopped."""
+        remaining = max(0.0, float(duration))
+        while remaining > 0:
+            if stop_event and stop_event.is_set():
+                self.logger.warning("🛑 Dừng bot trong thời gian chờ giãn cách (Stop Requested).")
+                return True
+            if self._wait_if_paused(pause_event, stop_event):
+                self.logger.warning("🛑 Dừng bot trong lúc đang tạm dừng (Stop Requested).")
+                return True
+            step = min(0.5, remaining)
+            time.sleep(step)
+            remaining -= step
+        return bool(stop_event and stop_event.is_set())
+
     def _execute_posting_loop(
         self,
         driver: WebDriver,
@@ -826,19 +966,21 @@ class FacebookBot:
         task_items: List[Any],
         stop_event: Optional[Any],
         event_callback: Optional[Callable[[str, Dict[str, Any]], None]],
+        pause_event: Optional[Any] = None,
     ) -> List[Dict[str, Any]]:
         """Iterates over target groups, posting with jitter and circuit breaker protections."""
         results_report: List[Dict[str, Any]] = []
+        account_id = getattr(self.config, "account_id", "default")
 
         for idx, (group_url, task_obj) in enumerate(zip(eligible_groups, task_items), 1):
-            if stop_event and stop_event.is_set():
+            if self._wait_if_paused(pause_event, stop_event, context=group_url):
                 self.logger.warning("🛑 Dừng bot theo yêu cầu (Stop Requested).")
                 break
 
             if self.circuit_breaker.is_tripped():
                 self.logger.critical("🚨 Circuit Breaker đã ngắt! Dừng toàn bộ phiên làm việc.")
                 if event_callback:
-                    event_callback("circuit_breaker", {"reason": "Circuit Breaker Tripped"})
+                    event_callback("circuit_breaker", {"account_id": account_id, "reason": "Circuit Breaker Tripped"})
                 break
 
             active_content = getattr(task_obj, "content", content) if task_obj else content
@@ -862,6 +1004,7 @@ class FacebookBot:
                     self.state_manager.mark_account_blocked(self.config.cooldown_hours)
 
                 item_report = {
+                    "account_id": account_id,
                     "link": group_url,
                     "status": res.status.value,
                     "details": res.message,
@@ -881,26 +1024,22 @@ class FacebookBot:
                 if self.circuit_breaker.is_tripped():
                     self.logger.critical("🚨 Ngắt mạch khẩn cấp sau trạng thái: %s", res.status.value)
                     if event_callback:
-                        event_callback("circuit_breaker", {"reason": f"Tripped after {res.status.value}"})
+                        event_callback("circuit_breaker", {"account_id": account_id, "reason": f"Tripped after {res.status.value}"})
                     break
 
-                # Anti-ban human jitter cooldown between posts (interruptible)
+                # Anti-ban human jitter cooldown between posts (interruptible & pausable)
                 if group_url != eligible_groups[-1]:
                     jitter = random.uniform(
                         self.config.min_delay_between_posts, self.config.max_delay_between_posts
                     )
                     self.logger.info("⏳ Chờ giãn cách an toàn %0.1fs trước bài tiếp theo...", jitter)
-                    sleep_end = time.time() + jitter
-                    while time.time() < sleep_end:
-                        if stop_event and stop_event.is_set():
-                            self.logger.warning("🛑 Dừng bot trong thời gian chờ giãn cách (Stop Requested).")
-                            break
-                        time.sleep(min(0.5, max(0.05, sleep_end - time.time())))
+                    if self._sleep_interruptible(jitter, stop_event, pause_event):
+                        break
 
             except CircuitBreakerTriggeredError as cb_err:
                 self.logger.critical("🚨 Dừng bot do Circuit Breaker kích hoạt: %s", cb_err)
                 if event_callback:
-                    event_callback("circuit_breaker", {"reason": str(cb_err)})
+                    event_callback("circuit_breaker", {"account_id": account_id, "reason": str(cb_err)})
                 break
 
             except Exception as err:
@@ -912,6 +1051,7 @@ class FacebookBot:
                 self.state_manager.record_post(group_url, PostStatus.FAILED.value, error=str(err))
 
                 err_report = {
+                    "account_id": account_id,
                     "link": group_url,
                     "status": PostStatus.FAILED.value,
                     "details": str(err),
@@ -927,7 +1067,7 @@ class FacebookBot:
                 if self.circuit_breaker.is_tripped():
                     self.logger.critical("🚨 Circuit Breaker kích hoạt sau ngưỡng lỗi liên tiếp!")
                     if event_callback:
-                        event_callback("circuit_breaker", {"reason": "Tripped after consecutive errors"})
+                        event_callback("circuit_breaker", {"account_id": account_id, "reason": "Tripped after consecutive errors"})
                     break
 
         return results_report
@@ -940,12 +1080,14 @@ class FacebookBot:
         event_callback: Optional[Callable[[str, Dict[str, Any]], None]] = None,
         on_login_prompt: Optional[Callable[[], bool]] = None,
         posting_tasks: Optional[List[Any]] = None,
+        pause_event: Optional[Any] = None,
     ) -> List[Dict[str, Any]]:
         """
         Executes the auto-posting workflow with safety gates and lifecycle management.
         """
         start_time = time.time()
         start_iso = datetime.now(timezone.utc).isoformat()
+        account_id = getattr(self.config, "account_id", "default")
 
         # 1. Precondition checks (corrupted history, account blocked)
         pre_err = self._check_run_preconditions()
@@ -990,7 +1132,7 @@ class FacebookBot:
                     "❌ Đăng nhập thất bại hoặc chưa hoàn tất CAPTCHA / 2FA. "
                     "Dừng bot với trạng thái NEEDS_LOGIN để bảo vệ tài khoản."
                 )
-                return [{"status": "NEEDS_LOGIN", "details": "Chưa xác thực đăng nhập Facebook"}]
+                return [{"account_id": account_id, "status": "NEEDS_LOGIN", "details": "Chưa xác thực đăng nhập Facebook"}]
 
             results_report = self._execute_posting_loop(
                 driver,
@@ -1001,6 +1143,7 @@ class FacebookBot:
                 task_items,
                 stop_event,
                 event_callback,
+                pause_event=pause_event,
             )
 
         # 6. Compute duration and persist session
@@ -1021,6 +1164,7 @@ class FacebookBot:
         print_summary_table([{"link": r["link"], "status": r["status"]} for r in results_report], duration_str=duration_str)
         if event_callback:
             event_callback("session_summary", {
+                "account_id": account_id,
                 "results": results_report,
                 "session": session_rec,
                 "duration_seconds": duration_sec,
@@ -1039,6 +1183,7 @@ class FacebookBot:
         stop_event: Optional[Any] = None,
         event_callback: Optional[Callable[[str, Dict[str, Any]], None]] = None,
         on_login_prompt: Optional[Callable[[], bool]] = None,
+        pause_event: Optional[Any] = None,
     ) -> List[Dict[str, Any]]:
         """
         Coordinates the automated Facebook group join workflow.
@@ -1054,6 +1199,7 @@ class FacebookBot:
         """
         start_time = time.time()
         start_iso = datetime.now(timezone.utc).isoformat()
+        account_id = getattr(self.config, "account_id", "default")
 
         # Step 0: Check account blocked state
         is_blocked, remaining_secs = self.state_manager.is_account_blocked()
@@ -1063,7 +1209,7 @@ class FacebookBot:
                 "🚨 [ACCOUNT BLOCKED] Tài khoản đang bị Facebook khóa tính năng (còn lại %.1f giờ). Dừng chạy bot.",
                 rem_h,
             )
-            return [{"link": "", "status": "ACTION_BLOCKED", "details": f"Account temporarily blocked for next {rem_h}h"}]
+            return [{"account_id": account_id, "link": "", "status": "ACTION_BLOCKED", "details": f"Account temporarily blocked for next {rem_h}h"}]
 
         # Step 1: Resolve targets
         if target_links is not None:
@@ -1095,6 +1241,7 @@ class FacebookBot:
                 self.logger.info("  %d. %s", idx, g)
             report = [
                 {
+                    "account_id": account_id,
                     "link": g,
                     "status": "DRY_RUN",
                     "details": "Simulated join check (no browser opened)",
@@ -1115,19 +1262,19 @@ class FacebookBot:
                     "❌ Đăng nhập thất bại hoặc chưa hoàn tất xác thực Facebook. "
                     "Dừng quy trình gia nhập nhóm với trạng thái NEEDS_LOGIN."
                 )
-                return [{"link": "", "status": "NEEDS_LOGIN", "details": "Chưa xác thực đăng nhập Facebook"}]
+                return [{"account_id": account_id, "link": "", "status": "NEEDS_LOGIN", "details": "Chưa xác thực đăng nhập Facebook"}]
 
             joiner = GroupJoiner(selectors=self.selectors)
 
             for idx, group_url in enumerate(batch_targets, 1):
-                if stop_event and stop_event.is_set():
+                if self._wait_if_paused(pause_event, stop_event, context=group_url):
                     self.logger.warning("🛑 Dừng ca tham gia nhóm theo yêu cầu (Stop Requested).")
                     break
 
                 if self.circuit_breaker.is_tripped():
                     self.logger.critical("🚨 Circuit Breaker đã ngắt! Dừng toàn bộ ca làm việc.")
                     if event_callback:
-                        event_callback("circuit_breaker", {"reason": "Circuit Breaker Tripped"})
+                        event_callback("circuit_breaker", {"account_id": account_id, "reason": "Circuit Breaker Tripped"})
                     break
 
                 self.logger.info("--- [%d/%d] Đang kiểm tra & xử lý nhóm: %s ---", idx, len(batch_targets), group_url)
@@ -1153,6 +1300,7 @@ class FacebookBot:
                         self.logger.debug("Không thể đồng bộ membership vào links.json: %s", meta_err)
 
                     report_item = {
+                        "account_id": account_id,
                         "link": group_url,
                         "status": join_res.status,
                         "details": join_res.message,
@@ -1180,12 +1328,8 @@ class FacebookBot:
                             jitter = random.uniform(delay_min, delay_max)
                             self.logger.info("⏳ [SAFE-JITTER] Đã gửi yêu cầu. Nghỉ an toàn %0.1fs trước nhóm tiếp theo...", jitter)
 
-                        sleep_end = time.time() + jitter
-                        while time.time() < sleep_end:
-                            if stop_event and stop_event.is_set():
-                                self.logger.warning("🛑 Dừng bot trong thời gian chờ giãn cách (Stop Requested).")
-                                break
-                            time.sleep(min(0.5, max(0.05, sleep_end - time.time())))
+                        if self._sleep_interruptible(jitter, stop_event, pause_event):
+                            break
 
                 except Exception as err:
                     self.logger.error("❌ Lỗi ngoại lệ khi xử lý nhóm %s: %s", group_url, err)
@@ -1193,6 +1337,7 @@ class FacebookBot:
                         driver, f"join_err_{group_url.split('/')[-1]}", str(self.config.screenshots_dir)
                     )
                     report_item = {
+                        "account_id": account_id,
                         "link": group_url,
                         "status": "FAILED",
                         "details": str(err),
@@ -1220,6 +1365,7 @@ class FacebookBot:
         print_join_summary_table(results_report, duration_str=duration_str)
         if event_callback:
             event_callback("join_session_summary", {
+                "account_id": account_id,
                 "results": results_report,
                 "session": session_rec,
                 "duration_seconds": duration_sec,

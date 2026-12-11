@@ -63,6 +63,78 @@ def setup_logger(
     return logger
 
 
+class _AccountTagFilter(logging.Filter):
+    """Prefixes log message once with [account_id] for multi-account observability."""
+
+    def __init__(self, account_id: str):
+        super().__init__()
+        self.account_id = account_id
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if not getattr(record, "_account_tagged", False):
+            record.msg = f"[{self.account_id}] {record.msg}"
+            record._account_tagged = True
+        return True
+
+
+def get_account_logger(
+    account_id: str = "default",
+    log_file: Optional[Path] = None,
+    level: int = logging.INFO,
+    max_bytes: int = 5 * 1024 * 1024,
+    backup_count: int = 3,
+) -> logging.Logger:
+    """
+    Returns an isolated per-account logger with its own RotatingFileHandler.
+    Shares a single parent StreamHandler on 'FacebookBot.account' and propagates to root
+    (so GUI QueueLogHandler captures records without duplicating file or console output).
+    """
+    clean_id = (account_id or "default").strip() or "default"
+    formatter = logging.Formatter(fmt=DEFAULT_LOG_FORMAT, datefmt=DEFAULT_DATE_FORMAT)
+
+    parent_logger = logging.getLogger("FacebookBot.account")
+    parent_logger.setLevel(level)
+    if not any(isinstance(h, logging.StreamHandler) and not isinstance(h, RotatingFileHandler) for h in parent_logger.handlers):
+        console_handler = logging.StreamHandler(sys.stdout)
+        console_handler.setLevel(level)
+        console_handler.setFormatter(formatter)
+        parent_logger.addHandler(console_handler)
+
+    logger = logging.getLogger(f"FacebookBot.account.{clean_id}")
+    logger.setLevel(level)
+    logger.propagate = True
+
+    if not any(isinstance(flt, _AccountTagFilter) for flt in logger.filters):
+        logger.addFilter(_AccountTagFilter(clean_id))
+
+    if log_file is None:
+        base_dir = Path(__file__).resolve().parent.parent
+        resolved_log = (base_dir / "logs" / "bot.log").resolve()
+    else:
+        resolved_log = Path(log_file).resolve()
+
+    resolved_log.parent.mkdir(parents=True, exist_ok=True)
+    existing_file_handlers = [h for h in logger.handlers if isinstance(h, RotatingFileHandler)]
+    if existing_file_handlers:
+        if existing_file_handlers[0].baseFilename == str(resolved_log):
+            return logger
+        for h in existing_file_handlers:
+            h.close()
+            logger.removeHandler(h)
+
+    file_handler = RotatingFileHandler(
+        filename=str(resolved_log),
+        maxBytes=max_bytes,
+        backupCount=backup_count,
+        encoding="utf-8",
+    )
+    file_handler.setLevel(level)
+    file_handler.setFormatter(formatter)
+    logger.addHandler(file_handler)
+
+    return logger
+
+
 def capture_screenshot(
     driver: Any,
     label: str = "error",

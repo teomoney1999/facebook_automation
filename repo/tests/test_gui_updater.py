@@ -47,7 +47,7 @@ class TestGUIUpdaterLogic(unittest.TestCase):
             download_url="https://example.com/setup.exe",
         )
 
-        with mock.patch("repo.app_ui.UpdateDialog") as mock_dialog:
+        with mock.patch("gui.updater.UpdateDialog") as mock_dialog:
             FacebookBotGUI._handle_update_result(mock_gui, info, silent=False)
             mock_dialog.assert_called_once_with(mock_gui, info, logger=mock_gui.logger)
             mock_gui.btn_check_update.config.assert_called_with(state="normal")
@@ -60,7 +60,7 @@ class TestGUIUpdaterLogic(unittest.TestCase):
         mock_gui.btn_check_update = mock.MagicMock()
         mock_gui.update_status_lbl = mock.MagicMock()
 
-        with mock.patch("repo.app_ui.messagebox") as mock_msg:
+        with mock.patch("gui.updater.messagebox") as mock_msg:
             FacebookBotGUI._handle_update_result(mock_gui, None, silent=True)
             if mock_msg:
                 mock_msg.showinfo.assert_not_called()

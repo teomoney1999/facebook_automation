@@ -79,4 +79,3 @@ dist\FacebookBot\
 - **Lưu lịch sử & nhật ký**:
   - `logs/bot.log` và `logs/screenshots/` sẽ được tự động tạo và lưu trữ cục bộ.
   - Lịch sử đăng bài `history.json` được bảo toàn qua các phiên chạy, đảm bảo giãn cách 24h hoạt động chính xác.
-- **Điều khiển từ xa Telegram**: Nếu người dùng điền `TELEGRAM_BOT_TOKEN` và `TELEGRAM_ADMIN_ID` vào Tab 1, bot sẽ tự động lắng nghe lệnh từ điện thoại ngay cả khi ứng dụng đang thu nhỏ (minimize).

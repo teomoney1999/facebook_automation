@@ -85,7 +85,7 @@ class TestGUIComponents(unittest.TestCase):
         root.removeHandler(handler)
         self.assertEqual(log_q.qsize(), 1)
 
-    @mock.patch("app_ui.FacebookBot")
+    @mock.patch("gui.worker.FacebookBot")
     def test_worker_thread_execution(self, mock_bot_cls):
         """Verify BotWorkerThread instantiates bot, runs it, and triggers completion callback."""
         mock_bot = mock.MagicMock()
@@ -120,7 +120,7 @@ class TestGUIComponents(unittest.TestCase):
         self.assertIsNotNone(completed_results)
         self.assertEqual(completed_results[0]["status"], "SUCCESS")
 
-    @mock.patch("app_ui.FacebookBot")
+    @mock.patch("gui.worker.FacebookBot")
     def test_worker_thread_exception_handling(self, mock_bot_cls):
         """Verify BotWorkerThread catches exceptions safely and reports critical error."""
         mock_bot = mock.MagicMock()
@@ -146,7 +146,7 @@ class TestGUIComponents(unittest.TestCase):
         self.assertIsNotNone(completed_results)
         self.assertEqual(completed_results[0]["status"], "CRITICAL_ERROR")
 
-    @mock.patch("app_ui.FacebookBot")
+    @mock.patch("gui.worker.FacebookBot")
     def test_worker_thread_join_mode(self, mock_bot_cls):
         """Verify BotWorkerThread calls join_groups when join_mode is True."""
         mock_bot = mock.MagicMock()
@@ -1005,6 +1005,317 @@ class TestGUIComponents(unittest.TestCase):
             app.destroy()
         except tk.TclError as tcl_err:
             self.skipTest(f"Tkinter display not available in this environment: {tcl_err}")
+
+    def test_group_search_and_filtering(self):
+        """Verify real-time group search by keyword, membership status, and search clearing."""
+        try:
+            env_file = self.base_path / ".env"
+            env_file.write_text("EMAIL=test@example.com\nPASSWORD=secret\n", encoding="utf-8")
+            (self.base_path / "json").mkdir(parents=True, exist_ok=True)
+            links_content = {
+                "groups": [
+                    {"url": "https://facebook.com/groups/alpha", "name": "Cộng Đồng Alpha", "membership": "ALREADY_JOINED"},
+                    {"url": "https://facebook.com/groups/beta", "name": "Hội Nhóm Beta", "membership": "NOT_JOINED"},
+                    {"url": "https://facebook.com/groups/gamma", "name": "Chợ Gamma", "membership": "PENDING_APPROVAL"},
+                    {"url": "https://facebook.com/groups/delta", "name": "Rao Vặt Delta", "membership": "ACTION_BLOCKED"},
+                ]
+            }
+            import json
+            (self.base_path / "json" / "links.json").write_text(json.dumps(links_content), encoding="utf-8")
+            (self.base_path / "json" / "posts.json").write_text('{"content": "test"}', encoding="utf-8")
+            (self.base_path / "json" / "history.json").write_text('{}', encoding="utf-8")
+
+            app = FacebookBotGUI(config_path=str(env_file))
+            app.withdraw()
+
+            # Initial: 4 groups
+            self.assertEqual(len(app.tree_groups.get_children()), 4)
+            self.assertEqual(len(app._all_groups_cache), 4)
+
+            # 1. Search by name keyword
+            app.entry_group_search.delete(0, "end")
+            app.entry_group_search.insert(0, "Alpha")
+            app._filter_groups_table()
+            children = app.tree_groups.get_children()
+            self.assertEqual(len(children), 1)
+            vals = app.tree_groups.item(children[0], "values")
+            self.assertEqual(vals[5], "https://facebook.com/groups/alpha")
+
+            # 2. Search by URL keyword
+            app.entry_group_search.delete(0, "end")
+            app.entry_group_search.insert(0, "gamma")
+            app._filter_groups_table()
+            children = app.tree_groups.get_children()
+            self.assertEqual(len(children), 1)
+            vals = app.tree_groups.item(children[0], "values")
+            self.assertEqual(vals[5], "https://facebook.com/groups/gamma")
+
+            # 3. Filter by membership status: Đã Vào
+            app.entry_group_search.delete(0, "end")
+            app.cbo_group_filter.set("✅ Đã Vào")
+            app._filter_groups_table()
+            children = app.tree_groups.get_children()
+            self.assertEqual(len(children), 1)
+            vals = app.tree_groups.item(children[0], "values")
+            self.assertIn("Đã vào", vals[4])
+
+            # 4. Filter by membership status: Chưa Vào
+            app.cbo_group_filter.set("❌ Chưa Vào")
+            app._filter_groups_table()
+            children = app.tree_groups.get_children()
+            self.assertEqual(len(children), 1)
+            vals = app.tree_groups.item(children[0], "values")
+            self.assertIn("Chưa vào", vals[4])
+
+            # 5. Clear search: restores all 4 groups
+            app._clear_group_search()
+            self.assertEqual(len(app.tree_groups.get_children()), 4)
+            self.assertEqual(app.entry_group_search.get(), "")
+            self.assertEqual(app.cbo_group_filter.get(), "🌐 Tất Cả")
+
+            app.destroy()
+        except tk.TclError as tcl_err:
+            self.skipTest(f"Tkinter display not available in this environment: {tcl_err}")
+
+    def test_history_failed_groups_filter_and_retry(self):
+        """Verify filtering failed groups in Tab History, copying links, and retry action."""
+        try:
+            env_file = self.base_path / ".env"
+            env_file.write_text("EMAIL=test@example.com\nPASSWORD=secret\n", encoding="utf-8")
+            (self.base_path / "json").mkdir(parents=True, exist_ok=True)
+            (self.base_path / "json" / "links.json").write_text('{"target_links": ["https://facebook.com/groups/1"]}', encoding="utf-8")
+            (self.base_path / "json" / "posts.json").write_text('{"content": "test"}', encoding="utf-8")
+
+            # Create history with 1 success, 1 pending, 2 failed
+            history_data = {
+                "sessions": [
+                    {
+                        "id": 1,
+                        "type": "POST",
+                        "start_time": "2026-11-26T10:00:00+00:00",
+                        "end_time": "2026-11-26T10:05:00+00:00",
+                        "duration_seconds": 300,
+                        "total_groups": 4,
+                        "success_count": 1,
+                        "pending_count": 1,
+                        "failed_count": 2,
+                        "results": [
+                            {"link": "https://facebook.com/groups/success_grp", "status": "SUCCESS", "details": "Posted"},
+                            {"link": "https://facebook.com/groups/pending_grp", "status": "PENDING_APPROVAL", "details": "Pending"},
+                            {"link": "https://facebook.com/groups/failed_grp1", "status": "FAILED", "details": "Selector error"},
+                            {"link": "https://facebook.com/groups/blocked_grp2", "status": "ACTION_BLOCKED", "details": "Account blocked"},
+                        ]
+                    }
+                ]
+            }
+            import json
+            (self.base_path / "json" / "history.json").write_text(json.dumps(history_data), encoding="utf-8")
+
+            app = FacebookBotGUI(config_path=str(env_file))
+            app.withdraw()
+
+            # Refresh history tab
+            app._refresh_history_tab()
+
+            # Default: shows all 4 rows
+            self.assertEqual(len(app.tree_history.get_children()), 4)
+
+            # 1. Filter: "❌ Chỉ Nhóm Bị Lỗi" -> should only show 2 failed rows
+            app.cbo_history_filter.set("❌ Chỉ Nhóm Bị Lỗi")
+            app._render_current_history_session()
+            children = app.tree_history.get_children()
+            self.assertEqual(len(children), 2)
+            tags0 = app.tree_history.item(children[0], "tags")
+            tags1 = app.tree_history.item(children[1], "tags")
+            self.assertIn("FAILED", tags0)
+            self.assertIn("ACTION_BLOCKED", tags1)
+
+            # 2. Check failed links extractor
+            failed_links = app._get_current_failed_links()
+            self.assertEqual(len(failed_links), 2)
+            self.assertIn("https://facebook.com/groups/failed_grp1", failed_links)
+            self.assertIn("https://facebook.com/groups/blocked_grp2", failed_links)
+
+            # 3. Test copy failed links
+            with mock.patch("tkinter.messagebox.showinfo") as mock_info:
+                app._copy_failed_group_links()
+                mock_info.assert_called_once()
+                cb_content = app.clipboard_get()
+                self.assertIn("https://facebook.com/groups/failed_grp1", cb_content)
+                self.assertIn("https://facebook.com/groups/blocked_grp2", cb_content)
+
+            # 4. Test retry failed groups: user confirms -> launches worker with 2 targets
+            with mock.patch("tkinter.messagebox.askyesno", return_value=True) as mock_ask, mock.patch.object(app, "_launch_worker") as mock_launch:
+                app._retry_failed_groups()
+                mock_ask.assert_called_once()
+                mock_launch.assert_called_once_with(
+                    custom_targets=failed_links,
+                    override_cooldown=True,
+                    batch_size=2,
+                )
+
+            # 5. Filter: "✅ Thành Công" -> should only show 1 row
+            app.cbo_history_filter.set("✅ Thành Công")
+            app._render_current_history_session()
+            self.assertEqual(len(app.tree_history.get_children()), 1)
+
+            app.destroy()
+        except tk.TclError as tcl_err:
+            self.skipTest(f"Tkinter display not available in this environment: {tcl_err}")
+
+    @unittest.skipUnless(TKINTER_AVAILABLE, "Tkinter not available in this Python environment")
+    def test_single_post_selection_deselects_others_and_launches_chosen_post(self):
+        """Verify GUI enforces single-post selection, persists immediately, and launches the chosen post."""
+        try:
+            env_file = self.base_path / ".env"
+            env_file.write_text("EMAIL=test@example.com\nPASSWORD=secret\n", encoding="utf-8")
+            (self.base_path / "json").mkdir(parents=True, exist_ok=True)
+            (self.base_path / "json" / "links.json").write_text(
+                '{"target_links": ["https://facebook.com/groups/1"]}', encoding="utf-8"
+            )
+            posts_file = self.base_path / "json" / "posts.json"
+            posts_file.write_text(
+                json.dumps({
+                    "posts": [
+                        {"id": "p1", "name": "Bài cũ", "content": "Nội dung cũ", "images": [], "is_selected": True, "status": "ready"},
+                        {"id": "p2", "name": "Bài mới", "content": "Nội dung mới", "images": [], "is_selected": True, "status": "ready"},
+                    ]
+                }, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            (self.base_path / "json" / "history.json").write_text("{}", encoding="utf-8")
+
+            app = FacebookBotGUI(config_path=str(env_file))
+            app.withdraw()
+
+            # Legacy multi-select normalized to single-select on load
+            self.assertEqual(sum(1 for p in app.posts if p.is_selected), 1)
+            self.assertTrue(app.posts[0].is_selected)
+            self.assertFalse(app.posts[1].is_selected)
+
+            # Switch to Bài mới and toggle selection -> Bài cũ is deselected & persisted
+            app.cbo_drafts.current(1)
+            app._on_draft_selected_from_combobox()
+            app.chk_draft_selected_var.set(True)
+            app._on_draft_selected_toggle()
+
+            self.assertFalse(app.posts[0].is_selected)
+            self.assertTrue(app.posts[1].is_selected)
+            saved_data = json.loads(posts_file.read_text(encoding="utf-8"))
+            self.assertEqual(saved_data["content"], "Nội dung mới")
+            self.assertFalse(saved_data["posts"][0]["is_selected"])
+            self.assertTrue(saved_data["posts"][1]["is_selected"])
+
+            # Launching worker uses Bài mới exclusively (even if user is viewing Bài cũ)
+            app.cbo_drafts.current(0)
+            app._on_draft_selected_from_combobox()
+            with mock.patch("gui.orchestrator.BotWorkerThread") as mock_worker_cls, \
+                 mock.patch.object(app.dispatcher, "submit_job") as mock_submit:
+                app._launch_worker(dry_run=True, check_dom=False)
+                mock_submit.assert_called_once()
+                target_fn = mock_submit.call_args.kwargs["target_fn"]
+                fake_job = mock.MagicMock()
+                target_fn(fake_job)
+                worker_kwargs = mock_worker_cls.call_args.kwargs
+                self.assertEqual(worker_kwargs["post_content"], "Nội dung mới")
+                self.assertEqual([t.post_id for t in worker_kwargs["posting_tasks"]], ["p2"])
+
+            # Unchecking the only selected post blocks launch with warning
+            app.cbo_drafts.current(1)
+            app._on_draft_selected_from_combobox()
+            app.chk_draft_selected_var.set(False)
+            app._on_draft_selected_toggle()
+            with mock.patch("gui.orchestrator.messagebox.showwarning") as mock_warn, \
+                 mock.patch.object(app.dispatcher, "submit_job") as mock_submit:
+                app._launch_worker(dry_run=False, check_dom=False)
+                mock_warn.assert_called_once()
+                mock_submit.assert_not_called()
+
+            app.destroy()
+        except tk.TclError as tcl_err:
+            self.skipTest(f"Tkinter display not available in this environment: {tcl_err}")
+
+    def test_single_post_selection_logic_isolated(self):
+        """Verify DraftsPanelMixin & BotOrchestratorMixin enforce single-post selection without full window instantiation."""
+        from services.posting_plan import PostItem
+        from services.job_dispatcher import JobDispatcher
+
+        posts_file = self.base_path / "posts.json"
+        posts_file.write_text(
+            json.dumps({
+                "posts": [
+                    {"id": "p1", "name": "Bài cũ", "content": "Nội dung cũ", "images": [], "is_selected": True, "status": "ready"},
+                    {"id": "p2", "name": "Bài mới", "content": "Nội dung mới", "images": [], "is_selected": True, "status": "ready"},
+                ]
+            }, ensure_ascii=False),
+            encoding="utf-8",
+        )
+
+        gui = mock.MagicMock(spec=FacebookBotGUI)
+        gui.config = self.config
+        gui.env_file = self.base_path / ".env"
+        gui.history_file = self.base_path / "history.json"
+        gui.posts_file = posts_file
+        gui.posts = [
+            PostItem(id="p1", name="Bài cũ", content="Nội dung cũ", images=[], is_selected=True, status="ready"),
+            PostItem(id="p2", name="Bài mới", content="Nội dung mới", images=[], is_selected=True, status="ready"),
+        ]
+        gui.active_draft_idx = 1
+        gui.chk_draft_selected_var = mock.MagicMock()
+        gui.chk_draft_selected_var.get.return_value = True
+        gui.entry_draft_name = mock.MagicMock()
+        gui.entry_draft_name.get.return_value = "Bài mới"
+        gui.txt_content = mock.MagicMock()
+        gui.txt_content.get.return_value = "Nội dung mới"
+        gui.lst_images = mock.MagicMock()
+        gui.lst_images.get.return_value = ()
+        gui.cbo_drafts = mock.MagicMock()
+        gui.lbl_drafts_summary = mock.MagicMock()
+        gui.lbl_draft_stats = mock.MagicMock()
+        gui.dispatcher = JobDispatcher()
+        gui.logger = mock.MagicMock()
+        gui.stop_event = mock.MagicMock()
+        gui.btn_login = mock.MagicMock()
+        gui.btn_logout = mock.MagicMock()
+        gui.btn_stop = mock.MagicMock()
+        gui.card_status = mock.MagicMock()
+        gui.tree_groups = mock.MagicMock()
+        gui.tree_groups.get_children.return_value = ["item1"]
+        gui._get_group_url_from_item.return_value = "https://facebook.com/groups/1"
+        gui.spn_batch = mock.MagicMock()
+        gui.spn_batch.get.return_value = "5"
+        gui.var_headless = mock.MagicMock()
+        gui.var_headless.get.return_value = False
+        gui._set_single_selected_draft = lambda idx: FacebookBotGUI._set_single_selected_draft(gui, idx)
+        gui._sync_active_draft_from_controls = lambda: FacebookBotGUI._sync_active_draft_from_controls(gui)
+        gui._update_draft_combobox_titles = lambda: FacebookBotGUI._update_draft_combobox_titles(gui)
+
+        # Toggle selection on Bài mới -> Bài cũ becomes False, posts.json saved immediately
+        FacebookBotGUI._on_draft_selected_toggle(gui)
+        self.assertFalse(gui.posts[0].is_selected)
+        self.assertTrue(gui.posts[1].is_selected)
+        saved = json.loads(posts_file.read_text(encoding="utf-8"))
+        self.assertEqual(saved["content"], "Nội dung mới")
+        self.assertFalse(saved["posts"][0]["is_selected"])
+        self.assertTrue(saved["posts"][1]["is_selected"])
+
+        # Switch viewed draft back to Bài cũ (index 0) and launch -> still posts Bài mới!
+        gui.active_draft_idx = 0
+        gui.chk_draft_selected_var.get.return_value = False
+        gui.entry_draft_name.get.return_value = "Bài cũ"
+        gui.txt_content.get.return_value = "Nội dung cũ"
+        with mock.patch("gui.orchestrator.BotWorkerThread") as mock_worker_cls, \
+             mock.patch("gui.orchestrator.BotConfig.from_env", return_value=self.config), \
+             mock.patch.object(gui.dispatcher, "submit_job") as mock_submit:
+            FacebookBotGUI._launch_worker(gui, dry_run=True, check_dom=False)
+            mock_submit.assert_called_once()
+            target_fn = mock_submit.call_args.kwargs["target_fn"]
+            target_fn(mock.MagicMock())
+            worker_kwargs = mock_worker_cls.call_args.kwargs
+            self.assertEqual(worker_kwargs["post_content"], "Nội dung mới")
+            self.assertEqual([t.post_id for t in worker_kwargs["posting_tasks"]], ["p2"])
+
+        gui.dispatcher.cancel_all()
 
 
 if __name__ == "__main__":

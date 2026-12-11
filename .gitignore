@@ -15,10 +15,13 @@ pyvenv.cfg
 # Environment variables & secrets
 .env
 .env.local
+repo/.env
+repo/accounts.json
+repo/accounts/
 
 # Chrome Bot Profile & Sessions
-FacebookBotProfile/
-repo/FacebookBotProfile/
+FacebookBotProfile*/
+repo/FacebookBotProfile*/
 
 # Logs & Screenshots
 logs/

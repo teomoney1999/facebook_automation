@@ -11,8 +11,9 @@ import dataclasses
 import logging
 import os
 from pathlib import Path
+import subprocess
 import sys
-from typing import Any, Optional
+from typing import Any, List, Optional
 
 # Ensure repo directory is in sys.path
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -20,20 +21,23 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 from config import BotConfig
-from helpers.logger import setup_logger
+from helpers.logger import get_account_logger, setup_logger
 from facebookbot import FacebookBot
 from browser.dom_inspector import DOMInspector
 from browser.driver_manager import get_driver
+from services.account_manager import AccountManager
+from services.account_status import AccountRestrictionState, inspect_account_status
 from services.selector_sync import sync_selectors
 from services.state_manager import StateManager
 
 
 class ProcessLock:
-    """Advisory single-instance process lock to prevent concurrent executions."""
+    """Advisory single-instance process lock per account workspace to prevent concurrent collisions."""
 
     def __init__(self, lock_file: Path):
         self.lock_file = Path(lock_file)
         self.fd = None
+        self._lock_mode: Optional[str] = None
 
     def acquire(self) -> bool:
         self.lock_file.parent.mkdir(parents=True, exist_ok=True)
@@ -45,6 +49,7 @@ class ProcessLock:
             self.fd.truncate()
             self.fd.write(f"{os.getpid()}\n")
             self.fd.flush()
+            self._lock_mode = "fcntl"
             return True
         except (IOError, OSError):
             if self.fd:
@@ -55,18 +60,42 @@ class ProcessLock:
                 self.fd = None
             return False
         except ImportError:
-            # shortcut: non-blocking fcntl fallback on systems without fcntl
-            return True
+            try:
+                import msvcrt
+                self.fd = open(self.lock_file, "a+")
+                self.fd.seek(0)
+                self.fd.write(f"{os.getpid()}\n")
+                self.fd.flush()
+                self.fd.seek(0)
+                msvcrt.locking(self.fd.fileno(), msvcrt.LK_NBLCK, 1)
+                self._lock_mode = "msvcrt"
+                return True
+            except (IOError, OSError):
+                if self.fd:
+                    try:
+                        self.fd.close()
+                    except Exception:
+                        pass
+                    self.fd = None
+                return False
+            except ImportError:
+                return True
 
     def release(self) -> None:
         if self.fd:
             try:
-                import fcntl
-                fcntl.flock(self.fd, fcntl.LOCK_UN)
+                if self._lock_mode == "fcntl":
+                    import fcntl
+                    fcntl.flock(self.fd, fcntl.LOCK_UN)
+                elif self._lock_mode == "msvcrt":
+                    import msvcrt
+                    self.fd.seek(0)
+                    msvcrt.locking(self.fd.fileno(), msvcrt.LK_UNLCK, 1)
                 self.fd.close()
             except Exception:
                 pass
             self.fd = None
+            self._lock_mode = None
 
 
 def check_positive_int(value: str) -> int:
@@ -95,6 +124,11 @@ def parse_arguments() -> argparse.Namespace:
         "--check-dom",
         action="store_true",
         help="Run DOM Canary inspection on selectors to detect UI drift or broken paths without posting.",
+    )
+    parser.add_argument(
+        "--check-account-status",
+        action="store_true",
+        help="Mở Chrome ở chế độ chỉ đọc để kiểm tra Account Status và Support Inbox của tài khoản Facebook.",
     )
     parser.add_argument(
         "--check-membership",
@@ -183,6 +217,30 @@ def parse_arguments() -> argparse.Namespace:
         default=None,
         help="Chế độ ẩn trình duyệt: 'new' (tiết kiệm RAM) hoặc 'offscreen' (Ghost mode an toàn tuyệt đối).",
     )
+    parser.add_argument(
+        "--account",
+        type=str,
+        default=None,
+        help="ID tài khoản (người dùng) trong accounts.json cần chạy (mặc định: default).",
+    )
+    parser.add_argument(
+        "--accounts",
+        type=str,
+        default=None,
+        help="Danh sách ID tài khoản chạy song song trên các tiến trình độc lập, phân cách bằng dấu phẩy (vd: default,acc_2).",
+    )
+    parser.add_argument(
+        "--all-accounts",
+        action="store_true",
+        default=False,
+        help="Chạy song song tất cả tài khoản đang kích hoạt trong accounts.json trên các tiến trình độc lập.",
+    )
+    parser.add_argument(
+        "--list-accounts",
+        action="store_true",
+        default=False,
+        help="Hiển thị danh sách tài khoản/người dùng trong accounts.json và thoát.",
+    )
     return parser.parse_args()
 
 
@@ -192,11 +250,14 @@ def run_dom_check(config: BotConfig, logger: logging.Logger, stop_event: Optiona
         logger.warning("🛑 Dừng kiểm tra DOM theo yêu cầu (Stop Requested).")
         return 1
     logger.info("🔍 Bắt đầu kiểm tra sức khỏe DOM Facebook (DOM Canary Check)...")
-    selectors_url = os.environ.get("SELECTORS_REMOTE_URL", "").strip()
+    local_selectors = config.json_dir / "selectors.json"
+    shared_selectors = getattr(config, "selectors_file", local_selectors)
+    target_selectors = local_selectors if local_selectors.is_file() else shared_selectors
+    selectors_url = getattr(config, "selectors_remote_url", "") or os.environ.get("SELECTORS_REMOTE_URL", "").strip()
     if selectors_url:
-        sync_selectors(selectors_url, config.json_dir / "selectors.json", custom_logger=logger)
+        sync_selectors(selectors_url, target_selectors, custom_logger=logger)
 
-    selectors_file = str(config.json_dir / "selectors.json")
+    selectors_file = str(target_selectors)
 
     with get_driver(config) as driver:
         if stop_event and stop_event.is_set():
@@ -223,6 +284,29 @@ def run_dom_check(config: BotConfig, logger: logging.Logger, stop_event: Optiona
 
     logger.info("✅ Tất cả các selector đều hoạt động ổn định!")
     return 0
+
+
+def run_account_status_check(
+    config: BotConfig,
+    logger: logging.Logger,
+    stop_event: Optional[Any] = None,
+) -> int:
+    """Runs a read-only check on Facebook Account Status and Support Inbox."""
+    logger.info("🛡️ Bắt đầu kiểm tra trạng thái tài khoản (Account Status & Support Inbox)...")
+    report = inspect_account_status(config, logger, stop_event=stop_event)
+    summary = report.format_summary()
+    print("\n" + "=" * 60)
+    print(summary)
+    print("=" * 60 + "\n")
+    for line in summary.splitlines():
+        if line.strip():
+            logger.info(line)
+    exit_map = {
+        AccountRestrictionState.HEALTHY: 0,
+        AccountRestrictionState.RESTRICTED: 2,
+        AccountRestrictionState.NEEDS_LOGIN: 3,
+    }
+    return exit_map.get(report.overall_state, 1)
 
 
 def show_status(config: BotConfig, logger: logging.Logger) -> int:
@@ -259,7 +343,10 @@ def run_check_membership(config: BotConfig, logger: logging.Logger, target_url: 
             return 1
 
     logger.info("🌐 Khởi chạy Google Chrome để kiểm tra nhóm: %s", url)
-    verifier = GroupMembershipVerifier(selectors_path=str(config.json_dir / "selectors.json"))
+    local_selectors = config.json_dir / "selectors.json"
+    shared_selectors = getattr(config, "selectors_file", local_selectors)
+    selectors_path = str(local_selectors if local_selectors.is_file() else shared_selectors)
+    verifier = GroupMembershipVerifier(selectors_path=selectors_path)
 
     with get_driver(config) as driver:
         driver.get(url)
@@ -285,12 +372,127 @@ def run_check_membership(config: BotConfig, logger: logging.Logger, target_url: 
     return 0
 
 
+def _strip_multi_account_flags(argv: List[str]) -> List[str]:
+    """Removes orchestrator-only flags before forwarding CLI arguments to child account subprocesses."""
+    forwarded: List[str] = []
+    skip_next = False
+    for arg in argv:
+        if skip_next:
+            skip_next = False
+            continue
+        if arg in ("--account", "--accounts"):
+            skip_next = True
+            continue
+        if arg.startswith("--account=") or arg.startswith("--accounts="):
+            continue
+        if arg in ("--all-accounts", "--list-accounts"):
+            continue
+        forwarded.append(arg)
+    return forwarded
+
+
+def list_accounts_cli(acct_mgr: Optional[AccountManager] = None) -> int:
+    """Prints configured Facebook user workspaces and their health/port summary."""
+    mgr = acct_mgr or AccountManager()
+    accounts = mgr.list_accounts()
+    print("\n" + "=" * 78)
+    print(f"{'👥 DANH SÁCH TÀI KHOẢN (NGƯỜI DÙNG)':^78}")
+    print("=" * 78)
+    print(f"{'ID':<18} | {'TÊN HIỂN THỊ':<24} | {'PORT':<6} | {'SESSION':<10} | {'TRẠNG THÁI'}")
+    print("-" * 78)
+    for acc in accounts:
+        summary = mgr.get_account_summary(acc.id)
+        sess = "Đã lưu" if summary["has_session"] else "Chưa ĐN"
+        if summary["is_blocked"]:
+            st = f"Bị khóa ({summary['blocked_remaining_hours']}h)"
+        elif not acc.enabled:
+            st = "Đã tắt"
+        elif not summary["has_credentials"]:
+            st = "Thiếu Email/MK"
+        else:
+            st = "Sẵn sàng"
+        print(f"{acc.id:<18} | {acc.name[:24]:<24} | {acc.debug_port:<6} | {sess:<10} | {st}")
+    print("=" * 78 + "\n")
+    return 0
+
+
+def run_multi_accounts_cli(
+    account_ids: List[str],
+    raw_argv: Optional[List[str]] = None,
+    acct_mgr: Optional[AccountManager] = None,
+) -> int:
+    """Spawns an independent OS subprocess for each target account and aggregates exit codes."""
+    mgr = acct_mgr or AccountManager()
+    unique_ids: List[str] = []
+    for raw_id in account_ids:
+        cid = raw_id.strip()
+        if cid and cid not in unique_ids:
+            mgr.get_account(cid)  # Fail-fast validation before spawning
+            unique_ids.append(cid)
+
+    if not unique_ids:
+        print("❌ Không có tài khoản hợp lệ nào để chạy.", file=sys.stderr)
+        return 1
+
+    forwarded = _strip_multi_account_flags(raw_argv if raw_argv is not None else sys.argv[1:])
+    main_script = str(Path(__file__).resolve())
+    processes: List[tuple[str, subprocess.Popen]] = []
+
+    print(f"🚀 Khởi chạy song song {len(unique_ids)} tiến trình tài khoản: {', '.join(unique_ids)}")
+    for acc_id in unique_ids:
+        cmd = [sys.executable, main_script, "--account", acc_id, *forwarded]
+        proc = subprocess.Popen(cmd)
+        processes.append((acc_id, proc))
+        print(f"  • [{acc_id}] PID={proc.pid} đang chạy độc lập...")
+
+    results: List[tuple[str, int]] = []
+    for acc_id, proc in processes:
+        rc = proc.wait()
+        results.append((acc_id, rc))
+
+    print("\n" + "=" * 60)
+    print(f"{'📊 TỔNG KẾT ĐA TIẾN TRÌNH TÀI KHOẢN':^60}")
+    print("=" * 60)
+    for acc_id, rc in results:
+        label = "✅ OK" if rc == 0 else (f"🚨 BLOCKED ({rc})" if rc == 2 else (f"🔑 NEEDS_LOGIN ({rc})" if rc == 3 else f"❌ LỖI ({rc})"))
+        print(f"{acc_id:<25} | Exit={rc:<3} | {label}")
+    print("=" * 60 + "\n")
+
+    for priority_code in (2, 3, 1):
+        if any(rc == priority_code for _, rc in results):
+            return priority_code
+    return max((rc for _, rc in results), default=0)
+
+
 def main() -> int:
     """Main CLI execution flow."""
     args = parse_arguments()
 
+    if getattr(args, "list_accounts", False) is True:
+        return list_accounts_cli()
+
+    raw_accounts = getattr(args, "accounts", None)
+    all_accounts_flag = getattr(args, "all_accounts", False) is True
+    if all_accounts_flag or (isinstance(raw_accounts, str) and bool(raw_accounts.strip())):
+        try:
+            mgr = AccountManager()
+            if all_accounts_flag:
+                target_ids = [a.id for a in mgr.list_accounts() if a.enabled]
+            else:
+                target_ids = [s.strip() for s in str(raw_accounts).split(",") if s.strip()]
+            return run_multi_accounts_cli(target_ids, sys.argv[1:], acct_mgr=mgr)
+        except Exception as err:
+            print(f"❌ Lỗi chạy đa tài khoản: {err}", file=sys.stderr)
+            return 1
+
+    raw_account = getattr(args, "account", None)
+    account_id = raw_account.strip() if isinstance(raw_account, str) and raw_account.strip() else None
+
     try:
-        config = BotConfig.from_env()
+        if account_id is not None:
+            config = AccountManager().resolve_bot_config(account_id)
+        else:
+            config = BotConfig.from_env()
     except Exception as err:
         print(f"❌ Lỗi nạp cấu hình .env: {err}", file=sys.stderr)
         return 1
@@ -312,8 +514,17 @@ def main() -> int:
             for k, v in replace_kwargs.items():
                 setattr(config, k, v)
 
-    logger = setup_logger("FacebookBot", str(config.logs_dir / "bot.log"))
-    logger.info("Cấu hình phiên chạy CLI: Headless=%s (mode=%s)", config.headless, config.headless_mode)
+    if account_id is not None:
+        logger = get_account_logger(account_id, config.logs_dir / "bot.log")
+    else:
+        logger = setup_logger("FacebookBot", str(config.logs_dir / "bot.log"))
+    logger.info(
+        "Cấu hình phiên chạy CLI [%s]: Headless=%s (mode=%s, port=%s)",
+        getattr(config, "account_id", "default"),
+        config.headless,
+        config.headless_mode,
+        config.debug_port,
+    )
 
     if args.status:
         return show_status(config, logger)
@@ -321,13 +532,18 @@ def main() -> int:
     if args.check_dom:
         return run_dom_check(config, logger)
 
+    if getattr(args, "check_account_status", False) is True:
+        return run_account_status_check(config, logger)
+
     if getattr(args, "check_membership", False) is True:
         return run_check_membership(config, logger, target_url=args.url)
 
+    lock_path = getattr(config, "lock_file", config.data_dir / "bot.lock")
+
     if getattr(args, "join_groups", False) is True:
-        lock = ProcessLock(config.data_dir / "bot.lock")
+        lock = ProcessLock(lock_path)
         if not lock.acquire():
-            logger.critical("❌ Một tiến trình bot khác đang chạy. Không thể chạy đồng thời.")
+            logger.critical("❌ Tài khoản này đang có một tiến trình bot khác chạy. Không thể chạy đồng thời.")
             return 1
         try:
             targets = [args.url] if args.url else None
@@ -363,9 +579,9 @@ def main() -> int:
         print("✅ Đã đăng xuất Facebook thành công (Session Chrome đã được dọn sạch).")
         return 0
 
-    lock = ProcessLock(config.data_dir / "bot.lock")
+    lock = ProcessLock(lock_path)
     if not lock.acquire():
-        logger.critical("❌ Một tiến trình bot khác đang chạy. Không thể chạy đồng thời.")
+        logger.critical("❌ Tài khoản này đang có một tiến trình bot khác chạy. Không thể chạy đồng thời.")
         return 1
 
     try:

@@ -40,6 +40,7 @@ class PostStatus(str, Enum):
     PENDING_APPROVAL = "PENDING_APPROVAL"
     ACTION_BLOCKED = "ACTION_BLOCKED"
     MARKETPLACE_FORM = "MARKETPLACE_FORM"
+    SKIPPED = "SKIPPED"
     FAILED = "FAILED"
     UNKNOWN = "UNKNOWN"
 
@@ -56,6 +57,8 @@ class PostVerificationResult:
 # Default fallback selectors if selectors.json is missing or incomplete
 DEFAULT_ACTION_BLOCKED_XPATHS = [
     "//div[@role='dialog'][contains(., 'tạm thời bị chặn') or contains(., 'temporarily blocked') or contains(., 'You’re Temporarily Blocked') or contains(., 'Action Blocked')]",
+    "//div[@role='dialog'][contains(., 'We limit how often') or contains(., 'protect the community from spam') or contains(., 'giới hạn số lần') or contains(., 'bảo vệ cộng đồng khỏi spam')]",
+    "//*[contains(text(), 'We limit how often') or contains(text(), 'protect the community from spam') or contains(text(), 'giới hạn số lần bạn có thể đăng')]",
     "//div[@role='alertdialog']",
 ]
 

@@ -32,7 +32,7 @@ class TestBotWorkerThreadHeadless(unittest.TestCase):
             base_dir=REPO_DIR,
         )
 
-    @patch("app_ui.FacebookBot")
+    @patch("gui.worker.FacebookBot")
     def test_worker_thread_applies_headless_true(self, mock_bot_cls):
         mock_bot_inst = MagicMock()
         mock_bot_inst.run.return_value = []
@@ -49,7 +49,7 @@ class TestBotWorkerThreadHeadless(unittest.TestCase):
         passed_config = mock_bot_cls.call_args[1]["config"]
         self.assertTrue(passed_config.headless)
 
-    @patch("app_ui.FacebookBot")
+    @patch("gui.worker.FacebookBot")
     def test_worker_thread_leaves_headless_when_none(self, mock_bot_cls):
         mock_bot_inst = MagicMock()
         mock_bot_inst.run.return_value = []
@@ -64,6 +64,24 @@ class TestBotWorkerThreadHeadless(unittest.TestCase):
 
         passed_config = mock_bot_cls.call_args[1]["config"]
         self.assertFalse(passed_config.headless)
+
+    @patch("gui.worker.FacebookBot")
+    def test_worker_thread_defaults_headless_mode_to_offscreen(self, mock_bot_cls):
+        """Worker thread started with headless=True should default headless_mode to 'offscreen' for Facebook stealth."""
+        mock_bot_inst = MagicMock()
+        mock_bot_inst.run.return_value = []
+        mock_bot_cls.return_value = mock_bot_inst
+
+        worker = BotWorkerThread(
+            config=self.config,
+            dry_run=True,
+            headless=True,
+        )
+        worker.run()
+
+        passed_config = mock_bot_cls.call_args[1]["config"]
+        self.assertTrue(passed_config.headless)
+        self.assertEqual(passed_config.headless_mode, "offscreen")
 
 
 class TestGUIBackgroundLifecycle(unittest.TestCase):
@@ -118,7 +136,7 @@ class TestGUIBackgroundLifecycle(unittest.TestCase):
             finally:
                 app.destroy()
 
-    @patch("app_ui.messagebox.askyesnocancel")
+    @patch("gui.tray_lifecycle.messagebox.askyesnocancel")
     def test_on_closing_yes_minimizes_to_background(self, mock_dialog):
         from app_ui import FacebookBotGUI
 
@@ -135,7 +153,7 @@ class TestGUIBackgroundLifecycle(unittest.TestCase):
         gui._hide_to_background.assert_called_once()
         gui.destroy.assert_not_called()
 
-    @patch("app_ui.messagebox.askyesnocancel")
+    @patch("gui.tray_lifecycle.messagebox.askyesnocancel")
     def test_on_closing_cancel_aborts_close(self, mock_dialog):
         from app_ui import FacebookBotGUI
 
@@ -152,7 +170,7 @@ class TestGUIBackgroundLifecycle(unittest.TestCase):
         gui._hide_to_background.assert_not_called()
         gui.destroy.assert_not_called()
 
-    @patch("app_ui.messagebox.askyesnocancel")
+    @patch("gui.tray_lifecycle.messagebox.askyesnocancel")
     def test_on_closing_no_terminates_and_destroys(self, mock_dialog):
         from app_ui import FacebookBotGUI
 
@@ -164,13 +182,42 @@ class TestGUIBackgroundLifecycle(unittest.TestCase):
         gui.stop_event = MagicMock()
         gui._hide_to_background = MagicMock()
         gui.destroy = MagicMock()
-        gui.telegram = None
 
         FacebookBotGUI._on_closing(gui)
 
         gui.stop_event.set.assert_called_once()
         gui.worker_thread.join.assert_called_once()
         gui.destroy.assert_called_once()
+
+    def test_hide_to_background_fallback_shows_floating_bar_and_restore_cleans_it(self):
+        """Verifies that when system tray is unavailable, _show_floating_mini_bar is called, and restore destroys it."""
+        from app_ui import FacebookBotGUI
+
+        gui = MagicMock(spec=FacebookBotGUI)
+        gui.withdraw = MagicMock()
+        gui.deiconify = MagicMock()
+        gui.lift = MagicMock()
+        gui.focus_force = MagicMock()
+        gui.logger = MagicMock()
+        gui.tray_icon = None
+        gui._setup_tray_icon = MagicMock(return_value=False)
+        gui._show_floating_mini_bar = MagicMock()
+
+        # Hide to background
+        FacebookBotGUI._hide_to_background(gui)
+        gui.withdraw.assert_called_once()
+        gui._setup_tray_icon.assert_called_once()
+        gui._show_floating_mini_bar.assert_called_once()
+
+        # Restore from background
+        mock_bar = MagicMock()
+        gui.mini_floating_bar = mock_bar
+        FacebookBotGUI._restore_from_background(gui)
+        mock_bar.destroy.assert_called_once()
+        self.assertIsNone(gui.mini_floating_bar)
+        gui.deiconify.assert_called_once()
+        gui.lift.assert_called_once()
+        gui.focus_force.assert_called_once()
 
 
 if __name__ == "__main__":

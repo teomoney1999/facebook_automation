@@ -124,11 +124,12 @@ def save_posts_collection(posts_file: Path | str, posts: List[PostItem]) -> None
     """Persists posts collection to JSON atomically."""
     path = Path(posts_file)
     path.parent.mkdir(parents=True, exist_ok=True)
+    primary_post = next((p for p in posts if p.is_selected), posts[0] if posts else None)
     payload = {
         "posts": [p.to_dict() for p in posts],
         # Also maintain legacy top-level keys for backward compatibility
-        "content": posts[0].content if posts else "",
-        "images": posts[0].images if posts else [],
+        "content": primary_post.content if primary_post else "",
+        "images": primary_post.images if primary_post else [],
     }
     tmp_path = path.with_suffix(".tmp")
     tmp_path.write_text(json.dumps(payload, indent=4, ensure_ascii=False), encoding="utf-8")

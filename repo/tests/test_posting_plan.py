@@ -58,6 +58,19 @@ class TestPostingPlan(unittest.TestCase):
         self.assertEqual(reloaded[1].name, "Bài 2")
         self.assertFalse(reloaded[1].is_selected)
 
+    def test_save_posts_collection_syncs_legacy_keys_to_selected_post(self):
+        """Verify top-level legacy content/images mirror the selected post rather than always posts[0]."""
+        import json
+        posts_file = self.base_path / "posts.json"
+        items = [
+            PostItem(id="p1", name="Bài cũ", content="Cũ", images=["/old.jpg"], is_selected=False, status="ready"),
+            PostItem(id="p2", name="Bài mới", content="Mới", images=["/new.jpg"], is_selected=True, status="ready"),
+        ]
+        save_posts_collection(posts_file, items)
+        raw = json.loads(posts_file.read_text(encoding="utf-8"))
+        self.assertEqual(raw["content"], "Mới")
+        self.assertEqual(raw["images"], ["/new.jpg"])
+
     def test_round_robin_allocation_three_posts_nine_groups(self):
         """Verify 3 posts mapped to 9 groups creates 9 tasks cycling 1, 2, 3 (UX04)."""
         posts = [

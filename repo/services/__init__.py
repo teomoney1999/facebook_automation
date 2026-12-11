@@ -7,6 +7,11 @@ Exports:
 - Circuit Breaker: CircuitBreakerState, CircuitBreakerTriggeredError, CircuitBreaker
 """
 
+from .account_manager import (
+    AccountManager,
+    AccountProfile,
+    DEFAULT_ACCOUNT_ID,
+)
 from .circuit_breaker import (
     CircuitBreaker,
     CircuitBreakerState,
@@ -36,7 +41,6 @@ from .state_manager import (
     StateManager,
     normalize_url,
 )
-from .telegram_controller import TelegramController
 from .updater import (
     UpdateInfo,
     check_for_updates,
@@ -47,6 +51,9 @@ from .updater import (
 )
 
 __all__ = [
+    "AccountManager",
+    "AccountProfile",
+    "DEFAULT_ACCOUNT_ID",
     "StateManager",
     "PostRecord",
     "normalize_url",
@@ -56,7 +63,6 @@ __all__ = [
     "CircuitBreakerState",
     "CircuitBreakerTriggeredError",
     "CircuitBreaker",
-    "TelegramController",
     "MembershipStatus",
     "GroupMembershipVerifier",
     "GroupJoiner",

@@ -34,7 +34,7 @@ class TestGUITaskManagerIntegration(unittest.TestCase):
             base_dir=REPO_DIR,
         )
 
-    @patch("app_ui.BotWorkerThread")
+    @patch("gui.orchestrator.BotWorkerThread")
     def test_launch_worker_enqueues_job_in_dispatcher(self, mock_worker_cls):
         mock_worker_inst = MagicMock()
         mock_worker_cls.return_value = mock_worker_inst
@@ -54,7 +54,6 @@ class TestGUITaskManagerIntegration(unittest.TestCase):
         gui.btn_stop = MagicMock()
         gui.card_status = MagicMock()
         gui.progress_bar = MagicMock()
-        gui.telegram = None
         gui.tree_groups = MagicMock()
         gui.tree_groups.get_children.return_value = []
         gui.posts = []
@@ -80,7 +79,7 @@ class TestGUITaskManagerIntegration(unittest.TestCase):
         self.assertIn("Chạy thử", jobs[0].name)
         gui.dispatcher.cancel_all()
 
-    @patch("app_ui.BotWorkerThread")
+    @patch("gui.orchestrator.BotWorkerThread")
     def test_multiple_jobs_queued_without_blocking(self, mock_worker_cls):
         mock_worker_inst = MagicMock()
         mock_worker_cls.return_value = mock_worker_inst
@@ -97,7 +96,6 @@ class TestGUITaskManagerIntegration(unittest.TestCase):
         gui.btn_stop = MagicMock()
         gui.card_status = MagicMock()
         gui.progress_bar = MagicMock()
-        gui.telegram = None
         gui.tree_groups = MagicMock()
         gui.tree_groups.get_children.return_value = []
         gui.posts = []
@@ -138,8 +136,8 @@ class TestGUITaskManagerIntegration(unittest.TestCase):
         jobs = gui.dispatcher.get_jobs()
         self.assertTrue(all(j.stop_event.is_set() or j.status == JobStatus.CANCELLED for j in jobs))
 
-    @patch("app_ui.messagebox.showinfo")
-    @patch("app_ui.messagebox.showwarning")
+    @patch("gui.orchestrator.messagebox.showinfo")
+    @patch("gui.orchestrator.messagebox.showwarning")
     def test_reset_ui_after_run_respects_active_dispatcher_queue(self, mock_warn, mock_info):
         gui = MagicMock(spec=FacebookBotGUI)
         gui.logger = MagicMock()
@@ -156,7 +154,6 @@ class TestGUITaskManagerIntegration(unittest.TestCase):
         gui.btn_stop = MagicMock()
         gui.card_status = MagicMock()
         gui.worker_thread = None
-        gui.telegram = None
         gui._refresh_kpi_cards = MagicMock()
         gui._load_groups_and_posts = MagicMock()
         gui._refresh_history_tab = MagicMock()

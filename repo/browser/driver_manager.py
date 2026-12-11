@@ -5,6 +5,7 @@ Manages Chrome WebDriver startup, anti-bot stealth configurations,
 process/port sanitation, and guaranteed teardown via Context Manager.
 """
 
+import logging
 from contextlib import contextmanager
 import os
 from pathlib import Path
@@ -24,9 +25,8 @@ from selenium import webdriver
 from selenium.webdriver.chrome.options import Options
 
 from config import BotConfig
-from helpers.logger import setup_logger
 
-logger = setup_logger("browser.driver_manager")
+logger = logging.getLogger("FacebookBot.DriverManager")
 
 
 def clean_chrome_locks(profile_dir: Path) -> int:
@@ -269,12 +269,24 @@ def build_chrome_options(config: BotConfig, headless: Optional[bool] = None) -> 
             # Ghost Offscreen mode: window positioned off the virtual desktop grid
             options.add_argument("--window-position=-32000,-32000")
             options.add_argument("--window-size=1920,1080")
+            options.add_argument("--no-first-run")
+            options.add_argument("--no-default-browser-check")
             logger.info("Chrome configured in Ghost Offscreen mode (window-position=-32000,-32000).")
         else:
             # Modern Chrome Headless (Chrome 109+) with full desktop viewport
             options.add_argument("--headless=new")
             options.add_argument("--window-size=1920,1080")
             options.add_argument("--disable-gpu")
+            # Strip HeadlessChrome from User-Agent to avoid Facebook bot detection
+            clean_ua = (
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+                if sys.platform == "darwin"
+                else "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+            )
+            options.add_argument(f"--user-agent={clean_ua}")
+            options.add_argument("--disable-background-timer-throttling")
+            options.add_argument("--disable-backgrounding-occluded-windows")
+            options.add_argument("--disable-renderer-backgrounding")
             logger.info("Chrome configured in Headless New mode (--headless=new, 1920x1080).")
 
     return options
@@ -282,7 +294,8 @@ def build_chrome_options(config: BotConfig, headless: Optional[bool] = None) -> 
 
 def apply_stealth_cdp(driver: webdriver.Chrome) -> None:
     """
-    Inject CDP script on every new document to mask navigator.webdriver property.
+    Inject CDP script on every new document to mask navigator.webdriver property
+    and strip any Headless indicators.
     This guarantees that Facebook's client-side anti-bot scripts see navigator.webdriver as undefined.
     """
     try:
@@ -293,6 +306,11 @@ def apply_stealth_cdp(driver: webdriver.Chrome) -> None:
                     Object.defineProperty(navigator, 'webdriver', {
                         get: () => undefined
                     });
+                    if (navigator.userAgent && navigator.userAgent.includes('HeadlessChrome')) {
+                        const cleanUa = navigator.userAgent.replace(/HeadlessChrome/g, 'Chrome');
+                        Object.defineProperty(navigator, 'userAgent', { get: () => cleanUa });
+                        Object.defineProperty(navigator, 'appVersion', { get: () => cleanUa });
+                    }
                 """
             },
         )

@@ -105,8 +105,8 @@ class CircuitBreaker:
             self.consecutive_failures = 0
             return False
 
-        if status_val == PostStatus.MARKETPLACE_FORM.value:
-            logger.info("Circuit breaker: MARKETPLACE_FORM ignored. Consecutive failures remain at %d.", self.consecutive_failures)
+        if status_val in (PostStatus.MARKETPLACE_FORM.value, PostStatus.SKIPPED.value, "SKIPPED"):
+            logger.info("Circuit breaker: %s ignored. Consecutive failures remain at %d.", status_val, self.consecutive_failures)
             return False
 
         if status_val == PostStatus.ACTION_BLOCKED.value:
