@@ -9,7 +9,7 @@
   "platforms": {
     "windows": {
       "url": "https://github.com/teomoney1999/facebook_automation/releases/download/v2.0.1/FacebookBotSetup.exe",
-      "sha256": ""
+      "sha256": "5bbb82607ceefa700e00d90e0837197c31a74809b25dfb4522a568087cc24fd5"
     }
   }
 }
